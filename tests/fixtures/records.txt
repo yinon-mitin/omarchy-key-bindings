@@ -1,0 +1,230 @@
+SUPER + K                           → Keybindings	lua	hl.dsp.global("omarchy:menu.learn.keybindings")
+SUPER + SPACE                       → Omarchy menu	lua	hl.dsp.global("omarchy:menu.root")
+SUPER + RETURN                      → Terminal	exec	omarchy-launch-terminal
+SUPER SHIFT + RETURN                → Browser	exec	omarchy-launch-browser
+SUPER SHIFT + F                     → File manager	exec	omarchy-launch-files
+SUPER + ESCAPE                      → System menu	lua	hl.dsp.global("omarchy:menu.system")
+SUPER CTRL + T                      → Theme menu	lua	hl.dsp.global("omarchy:menu.theme")
+SUPER SHIFT CTRL + SPACE            → Theme menu	lua	hl.dsp.global("omarchy:menu.theme")
+SUPER + F                           → Full screen	lua	hl.dsp.window.fullscreen({ mode = "fullscreen" })
+SUPER ALT + F                       → Full width	lua	hl.dsp.window.fullscreen({ mode = "maximized" })
+SUPER + W / SUPER + Q               → Close window	lua	hl.dsp.window.close()
+SUPER ALT + ESCAPE                  → Close all windows	exec	omarchy-hyprland-window-close-all
+SUPER CTRL + L                      → Lock system	exec	omarchy-system-lock
+SUPER + T                           → Toggle window floating/tiling	lua	hl.dsp.window.float({ action = "toggle" })
+SUPER + J                           → Toggle window split	lua	hl.dsp.layout("togglesplit")
+SUPER + O                           → Pop window out (float & pin)	exec	omarchy-hyprland-window-pop
+SUPER + C                           → Universal copy		
+SUPER + V                           → Universal paste		
+SUPER + X                           → Universal cut		
+SUPER CTRL + V                      → Clipboard manager	lua	hl.dsp.global("omarchy:panel.omarchy.clipboard")
+SUPER CTRL + E                      → Emojis	lua	hl.dsp.global("omarchy:panel.omarchy.emojis")
+SUPER ALT + P                       → Color picker	exec	pkill hyprpicker || hyprpicker -a
+SUPER CTRL ALT + C                  → Screenshot	exec	omarchy-capture-screenshot
+SUPER SHIFT CTRL + 3                → Screenshot fullscreen	exec	omarchy-capture-screenshot fullscreen
+SUPER SHIFT CTRL + 4                → Screenshot	exec	omarchy-capture-screenshot
+SUPER SHIFT CTRL + 5                → Screenrecording	exec	omarchy-capture-screenrecording --stop-recording || omarchy-menu toggle trigger.capture.screenrecord
+SUPER SHIFT CTRL ALT + C            → Screenrecording with no audio	exec	omarchy-capture-screenrecording
+SUPER SHIFT ALT + B                 → Browser (private)	exec	omarchy-launch-browser --private
+SUPER SHIFT + B                     → Browser	exec	omarchy-launch-browser
+SUPER SHIFT ALT + F                 → File manager (cwd)	exec	omarchy-launch-files-cwd
+SUPER + 0                           → Switch to workspace 10	lua	o.workspaces.focus(10)
+SUPER + 1                           → Switch to workspace 1	lua	o.workspaces.focus(1)
+SUPER + 2                           → Switch to workspace 2	lua	o.workspaces.focus(2)
+SUPER + 3                           → Switch to workspace 3	lua	o.workspaces.focus(3)
+SUPER + 4                           → Switch to workspace 4	lua	o.workspaces.focus(4)
+SUPER + 5                           → Switch to workspace 5	lua	o.workspaces.focus(5)
+SUPER + 6                           → Switch to workspace 6	lua	o.workspaces.focus(6)
+SUPER + 7                           → Switch to workspace 7	lua	o.workspaces.focus(7)
+SUPER + 8                           → Switch to workspace 8	lua	o.workspaces.focus(8)
+SUPER + 9                           → Switch to workspace 9	lua	o.workspaces.focus(9)
+SUPER CTRL + TAB                    → Former workspace	lua	hl.dsp.focus({ workspace = "previous_per_monitor" })
+SUPER SHIFT + TAB                   → Previous workspace	lua	hl.dsp.focus({ workspace = "m-1" })
+SUPER + TAB                         → Next workspace	lua	hl.dsp.focus({ workspace = "m+1" })
+SUPER SHIFT + 0                     → Move window to workspace 10	lua	o.workspaces.move_window(10)
+SUPER SHIFT + 1                     → Move window to workspace 1	lua	o.workspaces.move_window(1)
+SUPER SHIFT + 2                     → Move window to workspace 2	lua	o.workspaces.move_window(2)
+SUPER SHIFT + 3                     → Move window to workspace 3	lua	o.workspaces.move_window(3)
+SUPER SHIFT + 4                     → Move window to workspace 4	lua	o.workspaces.move_window(4)
+SUPER SHIFT + 5                     → Move window to workspace 5	lua	o.workspaces.move_window(5)
+SUPER SHIFT + 6                     → Move window to workspace 6	lua	o.workspaces.move_window(6)
+SUPER SHIFT + 7                     → Move window to workspace 7	lua	o.workspaces.move_window(7)
+SUPER SHIFT + 8                     → Move window to workspace 8	lua	o.workspaces.move_window(8)
+SUPER SHIFT + 9                     → Move window to workspace 9	lua	o.workspaces.move_window(9)
+SUPER SHIFT ALT + 0                 → Move window silently to workspace 10	lua	o.workspaces.move_window(10, false)
+SUPER SHIFT ALT + 1                 → Move window silently to workspace 1	lua	o.workspaces.move_window(1, false)
+SUPER SHIFT ALT + 2                 → Move window silently to workspace 2	lua	o.workspaces.move_window(2, false)
+SUPER SHIFT ALT + 3                 → Move window silently to workspace 3	lua	o.workspaces.move_window(3, false)
+SUPER SHIFT ALT + 4                 → Move window silently to workspace 4	lua	o.workspaces.move_window(4, false)
+SUPER SHIFT ALT + 5                 → Move window silently to workspace 5	lua	o.workspaces.move_window(5, false)
+SUPER SHIFT ALT + 6                 → Move window silently to workspace 6	lua	o.workspaces.move_window(6, false)
+SUPER SHIFT ALT + 7                 → Move window silently to workspace 7	lua	o.workspaces.move_window(7, false)
+SUPER SHIFT ALT + 8                 → Move window silently to workspace 8	lua	o.workspaces.move_window(8, false)
+SUPER SHIFT ALT + 9                 → Move window silently to workspace 9	lua	o.workspaces.move_window(9, false)
+SUPER SHIFT + DOWN                  → Swap window down	lua	hl.dsp.window.swap({ direction = "d" })
+SUPER SHIFT + LEFT                  → Swap window to the left	lua	hl.dsp.window.swap({ direction = "l" })
+SUPER SHIFT + RIGHT                 → Swap window to the right	lua	hl.dsp.window.swap({ direction = "r" })
+SUPER SHIFT + UP                    → Swap window up	lua	hl.dsp.window.swap({ direction = "u" })
+ALT + TAB                           → Focus on next window	lua	hl.dsp.window.cycle_next()
+CTRL ALT + TAB                      → Focus on next monitor	lua	hl.dsp.focus({ monitor = "+1" })
+SHIFT ALT + TAB                     → Focus on previous window	lua	hl.dsp.window.cycle_next({ next = false })
+SHIFT CTRL ALT + TAB                → Focus on previous monitor	lua	hl.dsp.focus({ monitor = "-1" })
+SUPER + DOWN                        → Focus on below window	lua	hl.dsp.focus({ direction = "d" })
+SUPER + LEFT                        → Focus on left window	lua	hl.dsp.focus({ direction = "l" })
+SUPER + RIGHT                       → Focus on right window	lua	hl.dsp.focus({ direction = "r" })
+SUPER + UP                          → Focus on above window	lua	hl.dsp.focus({ direction = "u" })
+SUPER + LEFT MOUSE BUTTON           → Move window	lua	hl.dsp.window.drag()
+SUPER + RIGHT MOUSE BUTTON          → Resize window	lua	hl.dsp.window.resize()
+SUPER ALT + MINUS                   → Expand window left a little	lua	hl.dsp.window.resize({ relative = true, x = -25, y = 0 })
+SUPER CTRL + MINUS                  → Expand window left a lot	lua	hl.dsp.window.resize({ relative = true, x = -300, y = 0 })
+SUPER + MINUS                       → Expand window left	lua	hl.dsp.window.resize({ relative = true, x = -100, y = 0 })
+SUPER SHIFT ALT + EQUAL             → Expand window down a little	lua	hl.dsp.window.resize({ relative = true, x = 0, y = 25 })
+SUPER SHIFT CTRL + EQUAL            → Expand window down a lot	lua	hl.dsp.window.resize({ relative = true, x = 0, y = 300 })
+SUPER SHIFT + EQUAL                 → Expand window down	lua	hl.dsp.window.resize({ relative = true, x = 0, y = 100 })
+SUPER ALT + EQUAL                   → Shrink window left a little	lua	hl.dsp.window.resize({ relative = true, x = 25, y = 0 })
+SUPER CTRL + EQUAL                  → Shrink window left a lot	lua	hl.dsp.window.resize({ relative = true, x = 300, y = 0 })
+SUPER + EQUAL                       → Shrink window left	lua	hl.dsp.window.resize({ relative = true, x = 100, y = 0 })
+SUPER SHIFT ALT + MINUS             → Shrink window up a little	lua	hl.dsp.window.resize({ relative = true, x = 0, y = -25 })
+SUPER SHIFT CTRL + MINUS            → Shrink window up a lot	lua	hl.dsp.window.resize({ relative = true, x = 0, y = -300 })
+SUPER SHIFT + MINUS                 → Shrink window up	lua	hl.dsp.window.resize({ relative = true, x = 0, y = -100 })
+SUPER ALT + S                       → Move window to scratchpad	lua	hl.dsp.window.move({ follow = false, workspace = "special:scratchpad" })
+SUPER SHIFT + ~                     → Move window to Quake console	lua	hl.dsp.window.move({ follow = false, workspace = "special:qconsole" })
+SUPER + S                           → Toggle scratchpad	lua	hl.dsp.workspace.toggle_special("scratchpad")
+SUPER + ~                           → Toggle Quake console	lua	hl.dsp.workspace.toggle_special("qconsole")
+SUPER ALT + COMMA                   → Dismiss last notification	lua	hl.dsp.global("omarchy:ipc.notifications.dismissOne")
+SUPER + COMMA                       → Dismiss, invoke, or focus last notification	lua	hl.dsp.global("omarchy:ipc.notifications.act")
+SUPER CTRL ALT + COMMA              → Toggle silencing notifications	lua	hl.dsp.global("omarchy:ipc.notifications.toggleDnd")
+SUPER CTRL + COMMA                  → Control notifications with the keyboard	lua	hl.dsp.global("omarchy:ipc.notifications.keyboard")
+SUPER SHIFT ALT + COMMA             → Open notification history	lua	hl.dsp.global("omarchy:ipc.notifications.showHistory")
+SUPER SHIFT + COMMA                 → Dismiss all notifications	lua	hl.dsp.global("omarchy:ipc.notifications.dismissAll")
+SUPER CTRL + I                      → Toggle locking on idle	exec	omarchy-toggle-idle
+ALT + F1                            → Brightness down precise	exec	omarchy-brightness-display 1%-
+ALT + F2                            → Brightness up precise	exec	omarchy-brightness-display +1%
+CTRL + F1                           → Keyboard brightness down	exec	omarchy-brightness-keyboard down
+CTRL + F2                           → Keyboard brightness up	exec	omarchy-brightness-keyboard up
+CTRL + SPACE                        → Direct input for the terminal prefix		
+ESCAPE                              → Leave key capture		
+F1                                  → Brightness down (smooth)	exec	/usr/local/bin/brightness down
+F2                                  → Brightness up (smooth)	exec	/usr/local/bin/brightness up
+SHIFT ALT + D                       → Download Video from Web App	sendshortcut	SHIFT ALT,D,
+SHIFT ALT + L                       → Copy URL from Web App	sendshortcut	SHIFT ALT,L,
+SHIFT + F1                          → Brightness minimum	exec	omarchy-brightness-display 1%
+SHIFT + F2                          → Brightness maximum	exec	omarchy-brightness-display 100%
+SUPER ALT + BRACKETLEFT             → Make webcam overlay smaller	exec	omarchy-capture-webcam-resize smaller
+SUPER ALT + BRACKETRIGHT            → Make webcam overlay larger	exec	omarchy-capture-webcam-resize larger
+SUPER ALT + H                       → Save window width	exec	omarchy-hyprland-window-width save
+SUPER ALT + L                       → Cycle workspace layout back	exec	omarchy-hyprland-workspace-layout-toggle back
+SUPER ALT + SLASH                   → Monitor scaling down	exec	omarchy-hyprland-monitor-scaling down
+SUPER ALT + SPACE                   → Apps	lua	hl.dsp.global("omarchy:ipc.omarchy.dock.apps")
+SUPER ALT + T                       → Extract text (OCR) from screenshot	exec	omarchy-capture-text
+SUPER + A                           → Select all		
+SUPER + BACKSPACE                   → Toggle transparency on a window		
+SUPER CTRL + 1                      → Bar panel 1	lua	hl.dsp.global("omarchy:panelAt.right:1")
+SUPER CTRL + 2                      → Bar panel 2	lua	hl.dsp.global("omarchy:panelAt.right:2")
+SUPER CTRL + 3                      → Bar panel 3	lua	hl.dsp.global("omarchy:panelAt.right:3")
+SUPER CTRL + 4                      → Bar panel 4	lua	hl.dsp.global("omarchy:panelAt.right:4")
+SUPER CTRL + 5                      → Bar panel 5	lua	hl.dsp.global("omarchy:panelAt.right:5")
+SUPER CTRL + 6                      → Bar panel 6	lua	hl.dsp.global("omarchy:panelAt.right:6")
+SUPER CTRL + 7                      → Bar panel 7	lua	hl.dsp.global("omarchy:panelAt.right:7")
+SUPER CTRL + 8                      → Bar panel 8	lua	hl.dsp.global("omarchy:panelAt.right:8")
+SUPER CTRL + 9                      → Bar panel 9	lua	hl.dsp.global("omarchy:panelAt.right:9")
+SUPER CTRL + A                      → Audio	lua	hl.dsp.global("omarchy:panel.omarchy.audio")
+SUPER CTRL ALT + B                  → Show battery remaining	exec	omarchy-notification-battery
+SUPER CTRL ALT + D                  → Calendar	lua	hl.dsp.global("omarchy:panel.omarchy.clock")
+SUPER CTRL ALT + E                  → World clock	lua	hl.dsp.global("omarchy:panel.omarchy.elsewhen")
+SUPER CTRL ALT + F                  → Toggle full screen desktop	exec	omarchy-toggle-fullscreen-desktop
+SUPER CTRL ALT + M                  → Toggle laptop display mirroring	exec	omarchy-hyprland-monitor-internal-mirror toggle
+SUPER CTRL ALT + R                  → Show reminders	exec	omarchy-reminder show
+SUPER CTRL ALT + T                  → Show time	exec	omarchy-notification-time
+SUPER CTRL ALT + W                  → Toggle weather	exec	omarchy-notification-weather
+SUPER CTRL ALT + Z                  → Reset zoom		
+SUPER CTRL + BACKSPACE              → Toggle single-window square aspect	exec	omarchy-hyprland-window-single-square-aspect-toggle
+SUPER CTRL + B                      → Bluetooth	lua	hl.dsp.global("omarchy:panel.omarchy.bluetooth")
+SUPER CTRL + C                      → Capture menu	lua	hl.dsp.global("omarchy:menu.capture")
+SUPER CTRL + D                      → Display	lua	hl.dsp.global("omarchy:panel.omarchy.monitor")
+SUPER CTRL + F                      → Tiled full screen	exec	omarchy-hyprland-window-tiled-fullscreen-toggle
+SUPER CTRL + H                      → Hardware menu	lua	hl.dsp.global("omarchy:menu.hardware")
+SUPER CTRL + M                      → Toggle laptop display	exec	omarchy-hyprland-monitor-internal toggle
+SUPER CTRL + N                      → Network	lua	hl.dsp.global("omarchy:panel.omarchy.network")
+SUPER CTRL + O                      → Toggle menu	lua	hl.dsp.global("omarchy:menu.toggle")
+SUPER CTRL + PERIOD                 → Transcode	exec	omarchy-transcode
+SUPER CTRL + P                      → Power	lua	hl.dsp.global("omarchy:panel.omarchy.power")
+SUPER CTRL + R                      → Set reminder	lua	hl.dsp.global("omarchy:menu.reminder-set")
+SUPER CTRL + S                      → Network speed test	exec	omarchy-shell shell summon omarchy.speedtest
+SUPER CTRL + SPACE                  → Background switcher	lua	hl.dsp.global("omarchy:menu.background")
+SUPER CTRL + W                      → Background switcher	lua	hl.dsp.global("omarchy:menu.background")
+SUPER CTRL + X                      → Agents	lua	hl.dsp.global("omarchy:panel.omarchy.agents")
+SUPER CTRL + Z                      → Zoom in		
+SUPER + H                           → Restore window width	exec	omarchy-hyprland-window-width restore
+SUPER + I                           → Switch input language	exec	omarchy-input-method cycle
+SUPER + L                           → Cycle workspace layout	exec	omarchy-hyprland-workspace-layout-toggle
+SUPER + M                           → Minimize window to the dock	exec	omarchy-hyprland-window-minimize
+SUPER SHIFT ALT + DOWN              → Move workspace to down monitor	lua	o.workspaces.move_to_monitor("d")
+SUPER SHIFT ALT + LEFT              → Move workspace to left monitor	lua	o.workspaces.move_to_monitor("l")
+SUPER SHIFT ALT + RIGHT             → Move workspace to right monitor	lua	o.workspaces.move_to_monitor("r")
+SUPER SHIFT ALT + UP                → Move workspace to up monitor	lua	o.workspaces.move_to_monitor("u")
+SUPER SHIFT + BACKSPACE             → Toggle window gaps	exec	omarchy-hyprland-window-gaps-toggle
+SUPER SHIFT CTRL + A                → Agent	exec	omarchy-agent --pick
+SUPER SHIFT CTRL + DOWN             → Move window to down monitor	lua	o.workspaces.move_window_to_monitor("d")
+SUPER SHIFT CTRL + LEFT             → Move window to left monitor	lua	o.workspaces.move_window_to_monitor("l")
+SUPER SHIFT CTRL + R                → Clear reminders	exec	omarchy-reminder clear
+SUPER SHIFT CTRL + RIGHT            → Move window to right monitor	lua	o.workspaces.move_window_to_monitor("r")
+SUPER SHIFT CTRL + UP               → Move window to up monitor	lua	o.workspaces.move_window_to_monitor("u")
+SUPER SHIFT + I                     → Switch input language back	exec	omarchy-input-method cycle back
+SUPER SHIFT + N                     → Editor	exec	omarchy-launch-editor
+SUPER SHIFT + SLASH                 → System monitor	exec	omarchy-shell sysmon toggle
+SUPER SHIFT + SPACE                 → Toggle top bar	exec	omarchy-toggle-bar
+SUPER SHIFT + S                     → Spotify	exec	omarchy-shell spotify toggle
+SUPER + SLASH                       → Monitor scaling up	exec	omarchy-hyprland-monitor-scaling up
+SUPER ALT + 1                       → Switch to group window 1	lua	hl.dsp.group.active({ index = 1 })
+SUPER ALT + 2                       → Switch to group window 2	lua	hl.dsp.group.active({ index = 2 })
+SUPER ALT + 3                       → Switch to group window 3	lua	hl.dsp.group.active({ index = 3 })
+SUPER ALT + 4                       → Switch to group window 4	lua	hl.dsp.group.active({ index = 4 })
+SUPER ALT + 5                       → Switch to group window 5	lua	hl.dsp.group.active({ index = 5 })
+SUPER ALT + DOWN                    → Move window to group on bottom	lua	hl.dsp.window.move({ into_group = "d" })
+SUPER ALT + G                       → Move active window out of group	lua	hl.dsp.window.move({ out_of_group = true })
+SUPER ALT + LEFT                    → Move window to group on left	lua	hl.dsp.window.move({ into_group = "l" })
+SUPER ALT + mouse_down              → Next window in group	lua	hl.dsp.group.next()
+SUPER ALT + mouse_up                → Previous window in group	lua	hl.dsp.group.prev()
+SUPER ALT + RIGHT                   → Move window to group on right	lua	hl.dsp.window.move({ into_group = "r" })
+SUPER ALT + TAB                     → Next window in group	lua	hl.dsp.group.next()
+SUPER ALT + UP                      → Move window to group on top	lua	hl.dsp.window.move({ into_group = "u" })
+SUPER CTRL + LEFT                   → Move grouped window focus left	lua	hl.dsp.group.prev()
+SUPER CTRL + RIGHT                  → Move grouped window focus right	lua	hl.dsp.group.next()
+SUPER + G                           → Toggle window grouping	lua	hl.dsp.group.toggle()
+SUPER SHIFT ALT + TAB               → Previous window in group	lua	hl.dsp.group.prev()
+SUPER + mouse_down                  → Scroll active workspace forward	lua	hl.dsp.focus({ workspace = "m+1" })
+SUPER + mouse_up                    → Scroll active workspace backward	lua	hl.dsp.focus({ workspace = "m-1" })
+ALT + TAB                           → Reveal active window on top	lua	hl.dsp.window.bring_to_top()
+SHIFT ALT + TAB                     → Reveal active window on top	lua	hl.dsp.window.alter_zorder({ mode = "bottom" })
+ALT + XF86AudioLowerVolume          → Volume down precise	exec	omarchy-audio-output-volume -1
+ALT + XF86AudioPlay                 → Next track	lua	hl.dsp.global("omarchy:ipc.media.next")
+ALT + XF86AudioRaiseVolume          → Volume up precise	exec	omarchy-audio-output-volume +1
+SHIFT ALT + XF86AudioPlay           → Previous track	lua	hl.dsp.global("omarchy:ipc.media.previous")
+SHIFT + XF86AudioMicMute            → Mute microphone	exec	omarchy-audio-input-mute
+SHIFT + XF86AudioMute               → Switch audio output	exec	omarchy-audio-output-switch
+SHIFT + XF86AudioPause              → Switch media source	exec	omarchy-audio-source-switch
+SHIFT + XF86AudioPlay               → Switch media source	exec	omarchy-audio-source-switch
+XF86AudioLowerVolume                → Volume down	lua	hl.dsp.global("omarchy:audio.lower")
+XF86AudioMicMute                    → Toggle dictation	exec	omarchy-dictation toggle
+XF86AudioMute                       → Mute	lua	hl.dsp.global("omarchy:audio.mute-toggle")
+XF86AudioNext                       → Next track	lua	hl.dsp.global("omarchy:ipc.media.next")
+XF86AudioPause                      → Pause	lua	hl.dsp.global("omarchy:ipc.media.playPause")
+XF86AudioPlay                       → Play	lua	hl.dsp.global("omarchy:ipc.media.playPause")
+XF86AudioPrev                       → Previous track	lua	hl.dsp.global("omarchy:ipc.media.previous")
+XF86AudioRaiseVolume                → Volume up	lua	hl.dsp.global("omarchy:audio.raise")
+XF86Display                         → Cycle workspace layout	exec	omarchy-hyprland-workspace-layout-toggle
+XF86Eject                           → Eject media	exec	eject
+XF86FN                              → Switch keyboard layout		
+XF86KbdBrightnessDown               → Keyboard brightness down	exec	omarchy-brightness-keyboard down
+XF86KbdBrightnessUp                 → Keyboard brightness up	exec	omarchy-brightness-keyboard up
+XF86KbdLightOnOff                   → Keyboard backlight cycle	exec	omarchy-brightness-keyboard cycle
+XF86LAUNCHA                         → Apps	exec	omarchy-shell omarchy.dock apps
+XF86PowerOff                        → Power menu	lua	hl.dsp.global("omarchy:menu.system")
+XF86SEARCH                          → Omarchy menu	lua	hl.dsp.global("omarchy:menu.root")
+XF86SLEEP                           → Toggle silencing notifications	exec	omarchy-toggle-notification-silencing
+XF86TouchpadOff                     → Disable touchpad	exec	omarchy-device-touchpad off
+XF86TouchpadOn                      → Enable touchpad	exec	omarchy-device-touchpad on
+XF86TouchpadToggle                  → Toggle touchpad	exec	omarchy-device-touchpad
+SUPER ALT + K                       → Tmux keybindings	exec	omarchy-menu-tmux-keybindings
+SUPER CTRL + K                      → Herdr keybindings	exec	omarchy-menu-herdr-keybindings

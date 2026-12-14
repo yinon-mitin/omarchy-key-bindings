@@ -1,0 +1,13 @@
+#!/bin/bash
+# omarchy-keys: after an Omarchy update (and a few seconds after login) check that
+# the key tools still work, repair what an update rewrote, and say so if something
+# is broken. Installed by install.sh into post-update.d and post-boot.d.
+command -v omarchy-keys >/dev/null 2>&1 || exit 0
+if [[ $(basename "$(dirname "$0")") == post-boot.d ]]; then
+  sleep 25
+  omarchy-keys doctor --fix --notify >/dev/null 2>&1 || true
+else
+  # After an update: also open and close each panel for real
+  omarchy-keys doctor --fix --notify --smoke >/dev/null 2>&1 || true
+fi
+exit 0

@@ -1,0 +1,748 @@
+#!/usr/bin/env python3
+"""omarchy-keys: the one place that reads, checks and writes the key binder's files.
+
+  apply     validate binds.json (or JSON on stdin), write the Hyprland Lua, reload, roll back on error
+  doctor    check that everything this tool depends on still works after an Omarchy update
+  apps      list launchable desktop apps as JSON
+  plugins   list installed shell plugins that have a panel as JSON (what a binding can open)
+  close     leave key capture and hide the panel (what Escape does)
+  reset     leave key capture
+  uninstall remove the generated Lua and the line in bindings.lua
+
+Files:
+  ~/.config/omarchy/keys/binds.json   what the person set up (source of truth)
+  ~/.config/hypr/yinon_keys.lua       generated from it; never edited by hand
+  ~/.local/state/omarchy-keys/        error log and the Omarchy version last tested
+
+Only the Python standard library is used (python is a hard dependency of omarchy).
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HOME = os.path.expanduser("~")
+CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", HOME + "/.config"), "omarchy", "keys")
+HYPR_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", HOME + "/.config"), "hypr")
+STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME", HOME + "/.local/state"), "omarchy-keys")
+BINDS = os.environ.get("OMARCHY_KEYS_BINDS", os.path.join(CONFIG_DIR, "binds.json"))
+LUA = os.environ.get("OMARCHY_KEYS_LUA", os.path.join(HYPR_DIR, "yinon_keys.lua"))
+BINDINGS_LUA = os.environ.get("OMARCHY_KEYS_BINDINGS_LUA", os.path.join(HYPR_DIR, "bindings.lua"))
+PLUGIN_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", HOME + "/.config"), "omarchy", "plugins")
+
+SCHEMA = 1
+BINDER_ID = "io.github.yinon-mitin.keybind"
+SUBMAP = "yinon_capture"
+REQUIRE_LINE = 'pcall(require, "hypr.yinon_keys")  -- omarchy-keys (generated bindings)'
+# Ctrl is the control panel, Shift the variant of the base chord (Alt is for alternative paths)
+DEFAULT_SETTINGS = {"binderKeys": "SUPER SHIFT CTRL + K", "labels": "mac"}
+# Defaults an earlier version wrote into binds.json: they were never chosen by the person, so they follow the new default
+LEGACY_DEFAULTS = {"binderKeys": {"SUPER SHIFT ALT + K"}}
+TYPES = ("launch", "webapp", "tui", "command", "menu", "panel", "lua", "unbind")
+PLUGIN_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+LUA_EXPR = re.compile(r"^hl\.dsp\.[A-Za-z0-9_.]+\(.*\)$")
+
+MOD_ORDER = ("SUPER", "SHIFT", "CTRL", "ALT")
+MOD_ALIAS = {"SUPER": "SUPER", "WIN": "SUPER", "LOGO": "SUPER", "MOD4": "SUPER", "SHIFT": "SHIFT",
+             "CTRL": "CTRL", "CONTROL": "CTRL", "ALT": "ALT", "OPT": "ALT", "MOD1": "ALT"}
+KEY_NAME = re.compile(
+    r"^(F([1-9]|1[0-9]|2[0-4])|SPACE|RETURN|ENTER|ESCAPE|TAB|BACKSPACE|DELETE|INSERT|HOME|END|PRIOR|NEXT|"
+    r"UP|DOWN|LEFT|RIGHT|MINUS|EQUAL|COMMA|PERIOD|SLASH|SEMICOLON|APOSTROPHE|GRAVE|BACKSLASH|BRACKETLEFT|"
+    r"BRACKETRIGHT|LESS|PRINT|MENU|CAPS_LOCK|CODE:[0-9]+|XF86[A-Za-z0-9]+)$", re.I)
+KEY_CHAR = re.compile(r"^[A-Za-z0-9~`,./;'\[\]\\=-]$")
+
+
+# ---- chords ------------------------------------------------------------------
+
+def normalize_keys(text):
+    """'super alt + t' -> 'SUPER ALT + T' (canonical modifier order), None when it is not a chord."""
+    tokens = [t for t in re.split(r"[\s+]+", str(text or "").strip()) if t]
+    mods = set()
+    while len(tokens) > 1 and tokens[0].upper() in MOD_ALIAS:
+        mods.add(MOD_ALIAS[tokens.pop(0).upper()])
+    if len(tokens) != 1:
+        return None
+    key = tokens[0]
+    if not (KEY_CHAR.match(key) or KEY_NAME.match(key)):
+        return None
+    key = "XF86" + key[4:] if key.lower().startswith("xf86") else key.upper()
+    names = [m for m in MOD_ORDER if m in mods]
+    return " ".join(names) + " + " + key if names else key
+
+
+# ---- the document ------------------------------------------------------------
+
+def validate_bind(b):
+    if not isinstance(b, dict):
+        return None, "not an object"
+    keys = normalize_keys(b.get("keys"))
+    if not keys:
+        return None, "not a key chord: %s" % b.get("keys")
+    action = b.get("action")
+    if not isinstance(action, dict) or action.get("type") not in TYPES:
+        return None, "unknown action type"
+    kind = action["type"]
+    if re.fullmatch(r"(?i)[a-z0-9~`,./;'\[\]\\=-]|space|return|enter|escape|tab|backspace|delete|insert|home|end|prior|next|up|down|left|right|less|caps_lock", keys):
+        return None, "a shortcut needs a modifier (a plain key would be taken from every app): %s" % keys
+    value = "" if kind == "unbind" else str(action.get("value", "")).strip()
+    if kind != "unbind" and not value:
+        return None, "empty action"
+    if re.search(r"[\x00\r\n]", value):
+        return None, "control characters in action"
+    if kind == "webapp" and not re.match(r"^https?://", value, re.I):
+        return None, "webapp needs an http(s) URL"
+    if kind == "panel" and not PLUGIN_ID.match(value):
+        return None, "panel must be a plugin id such as io.github.name.plugin"
+    if kind == "lua" and not LUA_EXPR.match(value):
+        return None, "lua action must be one hl.dsp.… call"
+    out_action = {"type": kind, "value": value}
+    focus = action.get("focus")
+    if kind == "launch" and isinstance(focus, str) and focus:
+        out_action["focus"] = focus
+    if kind in ("webapp", "tui") and focus is True:
+        out_action["focus"] = True
+    out = {
+        "keys": keys,
+        "label": re.sub(r"[\x00\r\n]", " ", str(b.get("label") or value or keys))[:120],
+        "action": out_action,
+        "replace": b.get("replace") is True,
+        "enabled": b.get("enabled") is not False,
+    }
+    if b.get("desktopId"):
+        out["desktopId"] = str(b["desktopId"])
+    for flag in ("locked", "repeating"):
+        if isinstance(b.get(flag), bool):
+            out[flag] = b[flag]
+    if b.get("from"):               # a system binding this one was moved from (its unbind is a separate entry)
+        moved = normalize_keys(b["from"])
+        if moved:
+            out["from"] = moved
+    return out, None
+
+
+def normalize_doc(raw):
+    """-> (doc, errors). Only valid binds survive; a later entry for the same chord wins."""
+    errors = []
+    src = raw if isinstance(raw, dict) else {}
+    given = src.get("settings") if isinstance(src.get("settings"), dict) else {}
+    settings = {}
+    for k, default in DEFAULT_SETTINGS.items():
+        if k == "labels":
+            settings[k] = "pc" if given.get("labels") == "pc" else "mac"
+        else:
+            chosen = normalize_keys(given.get(k))
+            settings[k] = default if chosen in LEGACY_DEFAULTS.get(k, ()) else (chosen or default)
+    by_keys = {}
+    for i, entry in enumerate(src.get("binds") if isinstance(src.get("binds"), list) else []):
+        bind, err = validate_bind(entry)
+        if err:
+            errors.append("bind %d: %s" % (i + 1, err))
+        else:
+            by_keys.pop(bind["keys"], None)
+            by_keys[bind["keys"]] = bind
+    return {"schema": SCHEMA, "settings": settings, "binds": list(by_keys.values())}, errors
+
+
+def read_doc(path=BINDS):
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except FileNotFoundError:
+        return normalize_doc({})[0], []
+    except (OSError, ValueError) as e:
+        return None, ["binds.json cannot be read: %s" % e]
+    return normalize_doc(raw)
+
+
+def write_atomic(path, text, keep_prev=True):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if keep_prev and os.path.exists(path):
+        shutil.copyfile(path, path + ".prev")
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+# ---- Lua ---------------------------------------------------------------------
+
+def lua_str(s):
+    out = []
+    for ch in str(s):
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ord(ch) < 32:
+            out.append("\\%03d" % ord(ch))
+        else:
+            out.append(ch)
+    return '"' + "".join(out) + '"'
+
+
+PUNCT = {"~": "grave", "`": "grave", ",": "comma", ".": "period", "/": "slash", "-": "minus", "=": "equal",
+         ";": "semicolon", "'": "apostrophe", "\\": "backslash", "[": "bracketleft", "]": "bracketright"}
+
+
+def hypr_keys(canonical):
+    """'SUPER SHIFT + K' (how Omarchy prints it) -> 'SUPER + SHIFT + K' (how Hyprland's Lua wants it)."""
+    mods, _, key = canonical.rpartition(" + ")
+    key = PUNCT.get(key) or ("code:" + key[5:] if key.upper().startswith("CODE:") else key)
+    return " + ".join(mods.split() + [key]) if mods else key
+
+
+def shq(s):
+    return "'" + str(s).replace("'", "'\\''") + "'"
+
+
+def action_lua(a):
+    """-> (the table or string o.bind takes, the same as a plain shell command)"""
+    kind, v = a["type"], a["value"]
+    focus = a.get("focus")
+    if kind == "launch":
+        table = "{ launch = %s%s }" % (lua_str(v), ", focus = %s" % lua_str(focus) if isinstance(focus, str) else "")
+        return table, "uwsm-app -- " + v
+    if kind == "webapp":
+        return "{ webapp = %s%s }" % (lua_str(v), ", focus = true" if focus is True else ""), "omarchy-launch-webapp " + shq(v)
+    if kind == "tui":
+        return "{ tui = %s%s }" % (lua_str(v), ", focus = true" if focus is True else ""), "omarchy-launch-tui " + shq(v)
+    if kind == "menu":
+        return "{ menu = %s }" % lua_str(v), "omarchy-menu toggle " + shq(v)
+    if kind == "panel":
+        return "{ panel = %s }" % lua_str(v), "omarchy-shell shell toggle " + shq(v)
+    return lua_str(v), v
+
+
+PRELUDE = '''-- GENERATED by omarchy-keys. Do not edit: change bindings in the Key binder
+-- (or ~/.config/omarchy/keys/binds.json) and run `omarchy-keys apply`.
+--
+-- Every binding runs under pcall, and Omarchy's `o` helpers are optional: with
+-- plain Hyprland the same bindings are made with hl.bind, so an Omarchy update
+-- can change helpers without taking this file, or the config around it, down.
+
+local function log(message)
+  local home = os.getenv("HOME") or ""
+  local file = io.open(home .. "/.local/state/omarchy-keys/errors.log", "a")
+  if file then file:write(os.date("%Y-%m-%d %H:%M:%S ") .. message .. "\\n"); file:close() end
+end
+
+local function try(label, fn)
+  local ok, err = pcall(fn)
+  if not ok then log(label .. ": " .. tostring(err)) end
+end
+
+-- keys, description, action as o.bind takes it, the same as a shell command, replace?, options
+local function bind(keys, description, action, command, replace, options)
+  if replace then pcall(hl.unbind, keys) end
+  if type(o) == "table" and type(o.bind) == "function" then
+    local copy = {}
+    for k, v in pairs(options or {}) do copy[k] = v end
+    if pcall(o.bind, keys, description, action, copy) then return end
+  end
+  local opts = { description = description }
+  for k, v in pairs(options or {}) do opts[k] = v end
+  hl.bind(keys, hl.dsp.exec_cmd(command), opts)
+end
+
+-- A Hyprland dispatcher written as Lua source, e.g. hl.dsp.window.close(): the
+-- action of a copied system binding. Compiled here so a bad one is one logged
+-- error, not a syntax error that stops the file.
+local function bind_dsp(keys, description, source, replace, options)
+  if replace then pcall(hl.unbind, keys) end
+  local chunk, err = load("return " .. source, "=yinon_keys", "t", setmetatable({ hl = hl, o = o }, { __index = _G }))
+  if not chunk then error(err) end
+  local opts = { description = description }
+  for k, v in pairs(options or {}) do opts[k] = v end
+  hl.bind(keys, chunk(), opts)
+end
+
+'''
+
+
+def to_lua(doc):
+    s = doc["settings"]
+    out = [PRELUDE]
+    # While a panel captures keys the session sits in this submap: Hyprland binds
+    # nothing in it, so every chord reaches the panel. Escape is its one bind, and
+    # it leaves again, so the way out never depends on the shell being alive.
+    out.append('try("capture submap", function()\n'
+               '  hl.define_submap(%s, function()\n'
+               '    hl.bind("ESCAPE", function()\n'
+               '      hl.dispatch(hl.dsp.submap("reset"))\n'
+               '    end, { description = "Leave key capture" })\n'
+               '  end)\n'
+               'end)\n' % lua_str(SUBMAP))
+    for label, keys, name, pid in (("binder", s["binderKeys"], "Key binder", BINDER_ID),):
+        table, cmd = action_lua({"type": "panel", "value": pid})
+        out.append("try(%s, function() bind(%s, %s, %s, %s, true, nil) end)" % (lua_str(label), lua_str(hypr_keys(keys)), lua_str(name), table, lua_str(cmd)))
+    out.append("")
+    for b in doc["binds"]:
+        if not b.get("enabled", True):
+            continue
+        keys = lua_str(hypr_keys(b["keys"]))
+        if b["action"]["type"] == "unbind":
+            out.append("try(%s, function() hl.unbind(%s) end)" % (lua_str(b["keys"]), keys))
+            continue
+        # Hardware keys work on the lock screen too, as Omarchy's own do
+        locked = b.get("locked", bool(re.search(r"\+ *XF86|^XF86|CODE:", b["keys"], re.I)))
+        opts = []
+        if locked:
+            opts.append("locked = true")
+        if b.get("repeating"):
+            opts.append("repeating = true")
+        options = "{ %s }" % ", ".join(opts) if opts else "nil"
+        replace = "true" if b.get("replace") else "false"
+        if b["action"]["type"] == "lua":
+            out.append("try(%s, function() bind_dsp(%s, %s, %s, %s, %s) end)" % (
+                lua_str(b["keys"]), keys, lua_str(b["label"]), lua_str(b["action"]["value"]), replace, options))
+            continue
+        table, cmd = action_lua(b["action"])
+        out.append("try(%s, function() bind(%s, %s, %s, %s, %s, %s) end)" % (
+            lua_str(b["keys"]), keys, lua_str(b["label"]), table, lua_str(cmd), replace, options))
+    return "\n".join(out) + "\n"
+
+
+# ---- Hyprland ----------------------------------------------------------------
+
+def run(cmd, timeout=15):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, (p.stdout or "") + (p.stderr or "")
+    except (OSError, subprocess.SubprocessError) as e:
+        return 127, str(e)
+
+
+def hypr_alive():
+    return shutil.which("hyprctl") is not None and bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
+
+
+def config_errors():
+    rc, out = run(["hyprctl", "configerrors"])
+    text = out.strip()
+    return [] if rc == 0 and text in ("", "ok", "[]") else [text or "hyprctl configerrors failed"]
+
+
+def reload_and_check():
+    run(["hyprctl", "reload"])
+    return config_errors()
+
+
+def ensure_require_line(path=BINDINGS_LUA):
+    """Return True when the line was (re)added. bindings.lua is the user's file: only append."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except FileNotFoundError:
+        text = ""
+    if re.search(r'^[^-\n]*require\(?\s*,?\s*"hypr\.yinon_keys"', text, re.M):
+        return False
+    if os.path.exists(path):
+        shutil.copyfile(path, path + ".keys-bak")
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(("" if text.endswith("\n") or not text else "\n") + "\n" + REQUIRE_LINE + "\n")
+    return True
+
+
+# ---- commands ----------------------------------------------------------------
+
+def say(result, as_json):
+    if as_json:
+        print(json.dumps(result, ensure_ascii=False))
+    else:
+        for e in result.get("errors", []):
+            print("error: " + e, file=sys.stderr)
+        for w in result.get("warnings", []):
+            print("note: " + w, file=sys.stderr)
+        print("ok" if result["ok"] else "failed")
+    return 0 if result["ok"] else 1
+
+
+def plugin_list():
+    """Installed shell plugins as `omarchy plugin list --json` gives them; [] when that does not work."""
+    rc, out = run(["omarchy", "plugin", "list", "--json"], timeout=20)
+    if rc != 0:
+        return []
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return []
+    return [p for p in data if isinstance(p, dict) and isinstance(p.get("id"), str)]
+
+
+def enable_panel_plugins(doc, result):
+    """A binding that opens a panel of a plugin that is installed but switched off would do nothing
+    (the shell refuses to summon it): switch the plugin on when the binding is saved."""
+    wanted = {b["action"]["value"] for b in doc["binds"] if b.get("enabled", True) and b["action"]["type"] == "panel"}
+    if not wanted:
+        return
+    for p in plugin_list():
+        if p["id"] in wanted and p.get("enabled") is False:
+            rc, out = run(["omarchy", "plugin", "enable", p["id"]], timeout=30)
+            if rc == 0:
+                result["warnings"].append("enabled the plugin %s" % p["id"])
+            else:
+                result["warnings"].append("could not enable the plugin %s: %s" % (p["id"], out.strip()))
+
+
+def cmd_plugins(_args):
+    hidden = {BINDER_ID}   # it has its own hotkey
+    out = [{"id": p["id"], "name": str(p.get("name") or p["id"]), "enabled": p.get("enabled") is not False}
+           for p in plugin_list() if "panel" in (p.get("kinds") or []) and p["id"] not in hidden]
+    out.sort(key=lambda p: p["name"].lower())
+    print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+def cmd_apply(args):
+    as_json = "--json" in args
+    reload = "--no-reload" not in args
+    result = {"ok": False, "errors": [], "warnings": []}
+    if "--stdin" in args:
+        try:
+            raw = json.load(sys.stdin)
+        except ValueError as e:
+            result["errors"].append("input is not JSON: %s" % e)
+            return say(result, as_json)
+        doc, problems = normalize_doc(raw)
+        if problems:  # bad entries are not saved: the panel shows them and the person fixes them
+            result["errors"] += problems
+            return say(result, as_json)
+        previous_doc = open(BINDS, encoding="utf-8").read() if os.path.exists(BINDS) else None
+        write_atomic(BINDS, json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
+    else:
+        doc, problems = read_doc()
+        if doc is None:
+            result["errors"] += problems
+            return say(result, as_json)
+        result["warnings"] += problems
+        previous_doc = None
+        if not problems and os.path.exists(BINDS):
+            # Bring the data file up to date (a default an earlier version wrote, a new setting): only when
+            # nothing in it was invalid, so a file with a typo in it is never rewritten behind the person's back.
+            try:
+                on_disk = json.load(open(BINDS, encoding="utf-8"))
+            except (OSError, ValueError):
+                on_disk = None
+            if isinstance(on_disk, dict) and (on_disk.get("settings") != doc["settings"] or on_disk.get("schema") != SCHEMA):
+                write_atomic(BINDS, json.dumps({**on_disk, "schema": SCHEMA, "settings": doc["settings"]}, indent=2, ensure_ascii=False) + "\n")
+                result["warnings"].append("updated the settings in binds.json")
+
+    os.makedirs(STATE_DIR, exist_ok=True)
+    enable_panel_plugins(doc, result)
+    previous_lua = open(LUA, encoding="utf-8").read() if os.path.exists(LUA) else None
+    write_atomic(LUA, to_lua(doc))
+    if ensure_require_line():
+        result["warnings"].append("added the omarchy-keys line to bindings.lua")
+
+    if reload and hypr_alive():
+        errors = reload_and_check()
+        if errors:
+            # Put back what worked: the Lua, and the data file when this call wrote it.
+            if previous_lua is None:
+                os.remove(LUA)
+            else:
+                write_atomic(LUA, previous_lua, keep_prev=False)
+            if previous_doc is not None:
+                write_atomic(BINDS, previous_doc, keep_prev=False)
+            reload_and_check()
+            result["errors"] += ["Hyprland rejected the config: " + e for e in errors] + ["rolled back to the previous bindings"]
+            return say(result, as_json)
+    result["ok"] = True
+    return say(result, as_json)
+
+
+def read_text(cmd):
+    rc, out = run(cmd)
+    return out if rc == 0 else None
+
+
+def print_entries():
+    """How many bindings `omarchy menu keybindings --print` yields in the format the panel parses."""
+    text = read_text(["omarchy", "menu", "keybindings", "--print"])
+    if text is None:
+        return None
+    return sum(1 for line in text.splitlines() if "→" in line or "->" in line)
+
+
+def omarchy_version():
+    text = read_text(["omarchy", "version"])
+    return text.strip() if text else "unknown"
+
+
+def cmd_doctor(args):
+    """Every check says what it needs, so a failure after an Omarchy update names its cause."""
+    as_json, notify, fix = "--json" in args, "--notify" in args, "--fix" in args
+    checks = []
+    fixed = []
+
+    def check(name, ok, detail=""):
+        checks.append({"name": name, "ok": bool(ok), "detail": detail})
+
+    doc, problems = read_doc()
+    check("binds.json readable", doc is not None and not problems, "; ".join(problems))
+    if doc is not None:
+        expected = to_lua(doc)
+        current = open(LUA, encoding="utf-8").read() if os.path.exists(LUA) else None
+        if current != expected and fix:
+            write_atomic(LUA, expected)
+            current = expected
+            fixed.append("regenerated yinon_keys.lua")
+        check("generated Lua is current", current == expected, "run `omarchy-keys apply`" if current != expected else "")
+    present = os.path.exists(BINDINGS_LUA) and bool(re.search(r'require\(?\s*,?\s*"hypr\.yinon_keys"', open(BINDINGS_LUA, encoding="utf-8").read()))
+    if not present and fix:
+        present = ensure_require_line() or True
+        fixed.append("re-added the line to bindings.lua")
+    if fixed and hypr_alive():
+        reload_and_check()
+    check("bindings.lua loads yinon_keys", present, "an update rewrote bindings.lua; `omarchy-keys doctor --fix` adds the line again" if not present else "")
+
+    if shutil.which("omarchy"):
+        count = print_entries()
+        check("`omarchy menu keybindings --print` is readable", bool(count), "no `KEYS → description` lines: its format changed" if not count else "%d bindings" % count)
+        for pid in (BINDER_ID,):
+            folder = os.path.join(PLUGIN_DIR, pid)
+            if not os.path.isdir(folder):
+                check("plugin %s installed" % pid, False, "run install.sh")
+                continue
+            rc, out = run(["omarchy", "plugin", "validate", folder])
+            check("plugin %s passes `omarchy plugin validate`" % pid, rc == 0, out.strip()[-300:] if rc else "")
+    else:
+        check("omarchy command found", False, "not on PATH")
+
+    if hypr_alive():
+        errors = config_errors()
+        check("hyprctl configerrors is empty", not errors, "; ".join(errors)[:300])
+        rc, out = run(["hyprctl", "binds", "-j"])
+        try:
+            described = {b.get("description") for b in json.loads(out)}
+        except ValueError:
+            described = set()
+        for name in ("Key binder", "Leave key capture"):
+            check("Hyprland has the %r binding" % name, name in described, "run `omarchy-keys apply`" if name not in described else "")
+        if "--no-live" not in args:
+            rc, now = run(["hyprctl", "submap"])
+            if now.strip() not in ("default", "", "reset"):
+                check("capture submap can be entered and left", True, "skipped: a panel is capturing keys right now")
+            else:
+                run(["hyprctl", "dispatch", 'hl.dsp.submap("%s")' % SUBMAP])
+                rc, out = run(["hyprctl", "submap"])
+                entered = out.strip() == SUBMAP
+                run(["hyprctl", "dispatch", 'hl.dsp.submap("reset")'])
+                rc, out = run(["hyprctl", "submap"])
+                check("capture submap can be entered and left", entered and out.strip() in ("default", "", "reset"), "submap %r" % out.strip() if not entered else "")
+    if shutil.which("omarchy-shell"):
+        rc, out = run(["omarchy-shell", "shell", "listPlugins"])
+        try:
+            known = {p["id"]: p for p in json.loads(out)}
+        except ValueError:
+            known = {}
+        for pid in (BINDER_ID,):
+            check("shell knows %s" % pid, pid in known and known[pid].get("enabled"), "" if pid in known else "plugin is not loaded by the shell")
+
+    if "--smoke" in args and hypr_alive() and shutil.which("omarchy-shell"):
+        smoke(check)
+    log_errors = qml_errors()
+    if log_errors is not None:
+        check("no QML errors from the plugins in the shell log", not log_errors, "; ".join(log_errors)[:300])
+    for what in fixed:
+        checks.append({"name": "fixed: " + what, "ok": True, "detail": ""})
+    ok = all(c["ok"] for c in checks)
+    os.makedirs(STATE_DIR, exist_ok=True)
+    version = omarchy_version()
+    previous = ""
+    try:
+        previous = open(os.path.join(STATE_DIR, "tested-with")).read().strip()
+    except OSError:
+        pass
+    if ok:
+        with open(os.path.join(STATE_DIR, "tested-with"), "w") as f:
+            f.write(version + "\n")
+    failed = [c for c in checks if not c["ok"]]
+    if as_json:
+        print(json.dumps({"ok": ok, "omarchy": version, "checks": checks}, ensure_ascii=False))
+    else:
+        for c in checks:
+            print("%s  %s%s" % ("ok  " if c["ok"] else "FAIL", c["name"], "  (%s)" % c["detail"] if c["detail"] else ""))
+        print("Omarchy %s: %s" % (version, "all good" if ok else "%d problem(s)" % len(failed)))
+        if ok and previous and previous != version:
+            print("note: first run on a new Omarchy version (last verified: %s)" % previous)
+    if failed and notify and shutil.which("omarchy-notification-send"):
+        run(["omarchy-notification-send", "-u", "critical", "Key tools need attention", "%s: %s" % (failed[0]["name"], failed[0]["detail"] or "failed")])
+    return 0 if ok else 1
+
+
+def layer_open(namespace):
+    rc, out = run(["hyprctl", "layers", "-j"])
+    return rc == 0 and ('"%s"' % namespace) in out
+
+
+def wait_for(predicate, seconds=4.0):
+    import time
+    end = time.time() + seconds
+    while time.time() < end:
+        if predicate():
+            return True
+        time.sleep(0.15)
+    return predicate()
+
+
+def smoke(check):
+    """Open each panel for real, as the hotkey would, and close it: the end-to-end proof that the plugin
+    loads, that Quickshell's API still behaves, and that leaving capture works."""
+    rc, now = run(["hyprctl", "submap"])
+    if now.strip() not in ("default", "", "reset"):
+        check("panels open and close", True, "skipped: a panel is open right now")
+        return
+    for pid, namespace, captures in ((BINDER_ID, "omarchy-keybind", True),):
+        run(["omarchy-shell", "-q", "shell", "toggle", pid])
+        opened = wait_for(lambda: layer_open(namespace))
+        captured = True
+        if opened and captures:
+            captured = wait_for(lambda: run(["hyprctl", "submap"])[1].strip() == SUBMAP)
+        run(["omarchy-shell", "-q", "shell", "hide", pid])
+        closed = wait_for(lambda: not layer_open(namespace))
+        reset = wait_for(lambda: run(["hyprctl", "submap"])[1].strip() in ("default", "", "reset"))
+        if not reset:
+            run(["hyprctl", "dispatch", 'hl.dsp.submap("reset")'])
+        detail = ("the window did not appear (see `journalctl --user -b | grep %s`)" % pid if not opened
+                  else "Hyprland did not enter the capture submap" if not captured
+                  else "the window did not close" if not closed
+                  else "the session stayed in the capture submap" if not reset else "")
+        check("panel %s opens and closes" % pid, opened and captured and closed and reset, detail)
+
+
+def shell_pid():
+    rc, out = run(["pgrep", "-f", "quickshell.*omarchy|omarchy-shell"])
+    for token in out.split():
+        if token.isdigit():
+            rc2, name = run(["ps", "-o", "comm=", "-p", token])
+            if rc2 == 0 and name.strip() in ("omarchy-shell", "quickshell"):
+                return token
+    return None
+
+
+def qml_errors():
+    """Warnings the running shell logged about our plugins; None when the journal cannot be read.
+    Only the current shell process counts, so an error fixed since the last restart is not reported again."""
+    pid = shell_pid()
+    cmd = ["journalctl", "--user", "--no-pager", "-o", "cat"] + (["_PID=" + pid] if pid else ["--since", "-10min"])
+    rc, out = run(cmd, timeout=20)
+    if rc != 0:
+        return None
+    bad = re.compile(r"(Type \w+ unavailable|Illegal|ReferenceError|TypeError|is not a type|module .* is not installed|Cannot assign)")
+    found = []
+    for line in out.splitlines():
+        if BINDER_ID in line and bad.search(line):
+            found.append(re.sub(r"^.*plugins/", "", line)[:140])
+    return found[-3:]
+
+
+def cmd_close(_args):
+    run(["omarchy-shell", "-q", "shell", "hide", BINDER_ID])
+    return cmd_reset(_args)
+
+
+def cmd_reset(_args):
+    if hypr_alive():
+        run(["hyprctl", "dispatch", 'hl.dsp.submap("reset")'])
+    return 0
+
+
+# Desktop apps ---------------------------------------------------------------
+
+FIELD_CODES = re.compile(r"%[fFuUdDnNickvm]")
+
+
+def desktop_dirs():
+    data_home = os.environ.get("XDG_DATA_HOME", HOME + "/.local/share")
+    dirs = [data_home] + [d for d in os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":") if d]
+    return [os.path.join(d, "applications") for d in dirs]
+
+
+def parse_desktop(path, root):
+    entry = {}
+    in_entry = False
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("["):
+                    in_entry = line == "[Desktop Entry]"
+                    continue
+                if in_entry and "=" in line and not line.startswith("#"):
+                    k, v = line.split("=", 1)
+                    if "[" not in k:
+                        entry.setdefault(k.strip(), v.strip())
+    except OSError:
+        return None
+    if entry.get("Type") != "Application" or entry.get("NoDisplay", "").lower() == "true" or entry.get("Hidden", "").lower() == "true":
+        return None
+    name, exec_line = entry.get("Name"), entry.get("Exec")
+    if not name or not exec_line:
+        return None
+    rel = os.path.relpath(path, root).replace(os.sep, "-")
+    return {
+        "id": rel,
+        "name": name,
+        "exec": re.sub(r"\s+", " ", FIELD_CODES.sub("", exec_line).replace("%%", "%")).strip(),
+        "icon": entry.get("Icon", ""),
+        "terminal": entry.get("Terminal", "").lower() == "true",
+        "wmClass": entry.get("StartupWMClass", ""),
+        "comment": entry.get("Comment", ""),
+    }
+
+
+def cmd_apps(_args):
+    seen, apps = set(), []
+    for root in desktop_dirs():
+        if not os.path.isdir(root):
+            continue
+        for dirpath, _dirs, files in os.walk(root):
+            for name in files:
+                if name.endswith(".desktop"):
+                    app = parse_desktop(os.path.join(dirpath, name), root)
+                    if app and app["id"] not in seen:
+                        seen.add(app["id"])
+                        apps.append(app)
+    apps.sort(key=lambda a: a["name"].lower())
+    print(json.dumps(apps, ensure_ascii=False))
+    return 0
+
+
+def cmd_uninstall(_args):
+    if os.path.exists(BINDINGS_LUA):
+        text = open(BINDINGS_LUA, encoding="utf-8").read()
+        kept = [l for l in text.splitlines() if "hypr.yinon_keys" not in l]
+        write_atomic(BINDINGS_LUA, "\n".join(kept) + "\n")
+    for p in (LUA, LUA + ".prev"):
+        if os.path.exists(p):
+            os.remove(p)
+    for kind in ("post-update", "post-boot"):   # the health check install.sh put there
+        hook = os.path.join(os.environ.get("XDG_CONFIG_HOME", HOME + "/.config"), "omarchy", "hooks", kind + ".d", "yinon-keys")
+        if os.path.exists(hook):
+            os.remove(hook)
+    if hypr_alive():
+        reload_and_check()
+    print("removed the generated Lua and the bindings.lua line; %s is kept" % BINDS)
+    return 0
+
+
+COMMANDS = {"apply": cmd_apply, "doctor": cmd_doctor, "apps": cmd_apps, "plugins": cmd_plugins, "close": cmd_close,
+            "reset": cmd_reset, "uninstall": cmd_uninstall}
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] not in COMMANDS:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    return COMMANDS[argv[1]](argv[2:])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
