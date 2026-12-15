@@ -333,20 +333,68 @@ def reload_and_check():
     return config_errors()
 
 
-def ensure_require_line(path=BINDINGS_LUA):
-    """Return True when the line was (re)added. bindings.lua is the user's file: only append."""
+def read_file(path):
+    """The text of a file, or None when it does not exist."""
     try:
         with open(path, encoding="utf-8") as f:
-            text = f.read()
+            return f.read()
     except FileNotFoundError:
-        text = ""
+        return None
+
+
+def replace_file(path, text):
+    """Write a file by renaming a finished temporary over it, so an interruption leaves the old
+    file or the new one, never half of one. A symlink is followed, and the mode is kept."""
+    real = os.path.realpath(path)
+    os.makedirs(os.path.dirname(real), exist_ok=True)
+    tmp = real + ".keys-tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    if os.path.exists(real):
+        shutil.copymode(real, tmp)
+    os.replace(tmp, real)
+
+
+def ensure_require_line(path=BINDINGS_LUA):
+    """Return the text that was appended ("" when the line was already there).
+    bindings.lua is the user's file: only append."""
+    text = read_file(path) or ""
     if re.search(r'^[^-\n]*require\(?\s*,?\s*"hypr\.yinon_keys"', text, re.M):
-        return False
+        return ""
     if os.path.exists(path):
         shutil.copyfile(path, path + ".keys-bak")
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(("" if text.endswith("\n") or not text else "\n") + "\n" + REQUIRE_LINE + "\n")
-    return True
+    appended = ("" if text.endswith("\n") or not text else "\n") + "\n" + REQUIRE_LINE + "\n"
+    replace_file(path, text + appended)
+    return appended
+
+
+def undo_require_line(appended, created, path=BINDINGS_LUA):
+    """Take back exactly what ensure_require_line appended, leaving every other edit alone.
+    Returns None when done, or a message when the file no longer looks as expected and was left as it is."""
+    text = read_file(path)
+    if text is None:
+        return None   # already gone
+    at = text.rfind(appended)
+    if at < 0 or text.count(appended) != 1:
+        return "bindings.lua changed since the line was added, so it was left alone: remove the omarchy-keys line by hand"
+    rest = text[:at] + text[at + len(appended):]
+    if created and not rest.strip():
+        os.remove(path)
+    else:
+        replace_file(path, rest)
+    return None
+
+
+def undo_write(path, written, previous):
+    """Put back a file this call wrote, but only while it still holds what was written: a change made
+    since is not ours to throw away. Returns None when done, or a message when the file was left alone."""
+    if read_file(path) != written:
+        return "%s changed since it was written, so it was left alone" % os.path.basename(path)
+    if previous is None:
+        os.remove(path)
+    else:
+        write_atomic(path, previous, keep_prev=False)
+    return None
 
 
 # ---- commands ----------------------------------------------------------------
@@ -403,6 +451,8 @@ def cmd_apply(args):
     as_json = "--json" in args
     reload = "--no-reload" not in args
     result = {"ok": False, "errors": [], "warnings": []}
+    previous_doc = read_file(BINDS)   # what the data file held before this call, and what this call wrote to it
+    binds_written = None
     if "--stdin" in args:
         try:
             raw = json.load(sys.stdin)
@@ -413,15 +463,14 @@ def cmd_apply(args):
         if problems:  # bad entries are not saved: the panel shows them and the person fixes them
             result["errors"] += problems
             return say(result, as_json)
-        previous_doc = open(BINDS, encoding="utf-8").read() if os.path.exists(BINDS) else None
-        write_atomic(BINDS, json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
+        binds_written = json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
+        write_atomic(BINDS, binds_written)
     else:
         doc, problems = read_doc()
         if doc is None:
             result["errors"] += problems
             return say(result, as_json)
         result["warnings"] += problems
-        previous_doc = None
         if not problems and os.path.exists(BINDS):
             # Bring the data file up to date (a default an earlier version wrote, a new setting): only when
             # nothing in it was invalid, so a file with a typo in it is never rewritten behind the person's back.
@@ -430,29 +479,49 @@ def cmd_apply(args):
             except (OSError, ValueError):
                 on_disk = None
             if isinstance(on_disk, dict) and (on_disk.get("settings") != doc["settings"] or on_disk.get("schema") != SCHEMA):
-                write_atomic(BINDS, json.dumps({**on_disk, "schema": SCHEMA, "settings": doc["settings"]}, indent=2, ensure_ascii=False) + "\n")
+                binds_written = json.dumps({**on_disk, "schema": SCHEMA, "settings": doc["settings"]}, indent=2, ensure_ascii=False) + "\n"
+                write_atomic(BINDS, binds_written)
                 result["warnings"].append("updated the settings in binds.json")
 
     os.makedirs(STATE_DIR, exist_ok=True)
-    enable_panel_plugins(doc, result)
-    previous_lua = open(LUA, encoding="utf-8").read() if os.path.exists(LUA) else None
+    previous_lua = read_file(LUA)
+    bindings_existed = os.path.exists(BINDINGS_LUA)
     write_atomic(LUA, to_lua(doc))
-    if ensure_require_line():
+    added = ensure_require_line()
+    if added:
         result["warnings"].append("added the omarchy-keys line to bindings.lua")
 
     if reload and hypr_alive():
         errors = reload_and_check()
         if errors:
-            # Put back what worked: the Lua, and the data file when this call wrote it.
+            # Put back every file this call changed, each to its previous contents or to nothing, then
+            # reload and check that what is on disk again is accepted.
+            stuck = []
             if previous_lua is None:
-                os.remove(LUA)
+                if os.path.exists(LUA):
+                    os.remove(LUA)
             else:
                 write_atomic(LUA, previous_lua, keep_prev=False)
-            if previous_doc is not None:
-                write_atomic(BINDS, previous_doc, keep_prev=False)
-            reload_and_check()
-            result["errors"] += ["Hyprland rejected the config: " + e for e in errors] + ["rolled back to the previous bindings"]
+            if added:
+                problem = undo_require_line(added, created=not bindings_existed)
+                if problem:
+                    stuck.append(problem)
+                else:
+                    result["warnings"] = [w for w in result["warnings"] if "added the omarchy-keys line" not in w]
+            if binds_written is not None:
+                problem = undo_write(BINDS, binds_written, previous_doc)
+                if problem:
+                    stuck.append(problem)
+            result["errors"] += ["Hyprland rejected the config: " + e for e in errors] + stuck
+            recovery = reload_and_check()
+            if recovery:
+                result["errors"] += ["the recovery reload failed too: " + e for e in recovery]
+                if not stuck:
+                    result["errors"].append("the previous files are restored on disk but Hyprland has not accepted them")
+            elif not stuck:
+                result["errors"].append("rolled back to the previous bindings")
             return say(result, as_json)
+    enable_panel_plugins(doc, result)   # only once the config is accepted: a rolled-back apply changes nothing
     result["ok"] = True
     return say(result, as_json)
 

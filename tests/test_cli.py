@@ -238,18 +238,25 @@ class Panels(Base):
 
 
 class Apply(Base):
-    def stub_hyprctl(self, errors_text):
+    def stub_hyprctl(self, errors_text, recovery_text=""):
+        """configerrors answers errors_text the first time (the apply) and recovery_text after that (the rollback)."""
         bin_dir = os.path.join(self.tmp, "bin")
         os.makedirs(bin_dir, exist_ok=True)
         marker = os.path.join(self.tmp, "reloads")
+        asked = os.path.join(self.tmp, "asked")
+        if os.path.exists(asked):
+            os.remove(asked)
         path = os.path.join(bin_dir, "hyprctl")
-        open(path, "w").write("#!/bin/sh\n[ \"$1\" = reload ] && echo r >> %s\n[ \"$1\" = configerrors ] && cat %s\nexit 0\n" % (marker, os.path.join(self.tmp, "errors")))
+        open(path, "w").write("#!/bin/sh\n[ \"$1\" = reload ] && echo r >> %s\n"
+                              "if [ \"$1\" = configerrors ]; then\n  if [ -e %s ]; then cat %s; else touch %s; cat %s; fi\nfi\nexit 0\n"
+                              % (marker, asked, os.path.join(self.tmp, "recovery"), asked, os.path.join(self.tmp, "errors")))
         open(os.path.join(self.tmp, "errors"), "w").write(errors_text)
+        open(os.path.join(self.tmp, "recovery"), "w").write(recovery_text)
         os.chmod(path, 0o755)
         return bin_dir, marker
 
-    def cli(self, *args, stdin=None, errors=""):
-        bin_dir, marker = self.stub_hyprctl(errors)
+    def cli(self, *args, stdin=None, errors="", recovery=""):
+        bin_dir, marker = self.stub_hyprctl(errors, recovery)
         env = dict(os.environ, **self.env, PATH=bin_dir + ":" + os.environ["PATH"], HYPRLAND_INSTANCE_SIGNATURE="test")
         return subprocess.run([sys.executable, SCRIPT, *args], input=stdin, capture_output=True, text=True, env=env), marker
 
@@ -289,11 +296,176 @@ class Apply(Base):
         self.assertEqual(open(self.env["OMARCHY_KEYS_LUA"]).read(), lua_before)
         self.assertEqual(open(self.env["OMARCHY_KEYS_BINDS"]).read(), data_before)
 
+    def first_bind(self):
+        return json.dumps({"binds": [SAMPLE["binds"][0]]})
+
+    def test_rejected_first_apply_leaves_no_file_behind(self):
+        """No binds.json, no generated Lua, no bindings.lua: a failed apply creates none of them."""
+        before = open(self.bindings).read()
+        r, _ = self.cli("apply", "--stdin", "--json", stdin=self.first_bind(), errors="Config error: bad")
+        out = json.loads(r.stdout)
+        self.assertFalse(out["ok"])
+        self.assertIn("rolled back to the previous bindings", out["errors"])
+        self.assertFalse(os.path.exists(self.env["OMARCHY_KEYS_BINDS"]), "the new bindings document is removed again")
+        self.assertFalse(os.path.exists(self.env["OMARCHY_KEYS_LUA"]))
+        self.assertEqual(open(self.bindings).read(), before, "the added require line is taken out again")
+        self.assertFalse([w for w in out["warnings"] if "added the omarchy-keys line" in w])
+
+    def test_rejected_config_removes_a_bindings_lua_it_created(self):
+        os.remove(self.bindings)
+        r, _ = self.cli("apply", "--stdin", "--json", stdin=self.first_bind(), errors="Config error: bad")
+        self.assertFalse(json.loads(r.stdout)["ok"])
+        self.assertFalse(os.path.exists(self.bindings))
+
+    def test_a_failed_recovery_reload_is_not_reported_as_a_rollback(self):
+        before = open(self.bindings).read()
+        r, _ = self.cli("apply", "--stdin", "--json", stdin=self.first_bind(), errors="Config error: bad", recovery="Config error: still bad")
+        out = json.loads(r.stdout)
+        self.assertFalse(out["ok"])
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue([e for e in out["errors"] if "recovery reload failed" in e and "still bad" in e], out["errors"])
+        self.assertNotIn("rolled back to the previous bindings", out["errors"])
+        self.assertEqual(open(self.bindings).read(), before)
+
+    def test_rollback_keeps_edits_made_meanwhile(self):
+        text = open(self.bindings).read()
+        appended = self.ok.ensure_require_line(self.bindings)
+        self.assertTrue(appended)
+        current = open(self.bindings).read()
+        open(self.bindings, "w").write("-- edited meanwhile\n" + current + "o.bind('SUPER + Y', 'y', 'true')\n")
+        self.assertIsNone(self.ok.undo_require_line(appended, False, self.bindings))
+        left = open(self.bindings).read()
+        self.assertNotIn("hypr.yinon_keys", left)
+        self.assertIn("-- edited meanwhile", left)
+        self.assertIn("SUPER + Y", left)
+        self.assertIn(text.strip(), left)
+
+    def test_rollback_leaves_a_changed_file_alone(self):
+        appended = self.ok.ensure_require_line(self.bindings)
+        text = open(self.bindings).read().replace("generated bindings", "mine now")
+        open(self.bindings, "w").write(text)
+        self.assertIn("left alone", self.ok.undo_require_line(appended, False, self.bindings))
+        self.assertEqual(open(self.bindings).read(), text)
+
+    def test_a_binds_json_changed_meanwhile_is_not_overwritten(self):
+        path = self.env["OMARCHY_KEYS_BINDS"]
+        os.makedirs(os.path.dirname(path))
+        open(path, "w").write("someone else's text\n")
+        self.assertIn("left alone", self.ok.undo_write(path, "what we wrote\n", None))
+        self.assertEqual(open(path).read(), "someone else's text\n")
+        open(path, "w").write("what we wrote\n")
+        self.assertIsNone(self.ok.undo_write(path, "what we wrote\n", "before\n"))
+        self.assertEqual(open(path).read(), "before\n")
+
+    def test_rollback_follows_a_symlink_and_keeps_it(self):
+        real = os.path.join(self.tmp, "dotfiles-bindings.lua")
+        shutil.move(self.bindings, real)
+        os.symlink(real, self.bindings)
+        before = open(real).read()
+        r, _ = self.cli("apply", "--stdin", "--json", stdin=self.first_bind(), errors="Config error: bad")
+        self.assertFalse(json.loads(r.stdout)["ok"])
+        self.assertTrue(os.path.islink(self.bindings))
+        self.assertEqual(open(real).read(), before)
+        self.assertEqual([n for n in os.listdir(self.tmp) if n.endswith(".keys-tmp")], [])
+
+    def test_a_rejected_settings_update_is_rolled_back_too(self):
+        os.makedirs(os.path.dirname(self.env["OMARCHY_KEYS_BINDS"]))
+        old = json.dumps({"schema": 1, "settings": {"binderKeys": "SUPER SHIFT ALT + K"}, "binds": []})
+        open(self.env["OMARCHY_KEYS_BINDS"], "w").write(old)
+        r, _ = self.cli("apply", "--json", errors="Config error: bad")
+        self.assertFalse(json.loads(r.stdout)["ok"])
+        self.assertEqual(open(self.env["OMARCHY_KEYS_BINDS"]).read(), old)
+
     def test_doctor_fix_restores_a_line_an_update_removed(self):
         self.cli("apply", "--stdin", "--json", stdin=json.dumps({"binds": []}))
         open(self.bindings, "w").write("-- fresh file written by a migration\n")
         r, _ = self.cli("doctor", "--fix", "--no-live", "--json")
         self.assertIn("hypr.yinon_keys", open(self.bindings).read())
+
+
+class Installer(unittest.TestCase):
+    """install.sh from a checkout, with a fake `omarchy`, over an installed copy that must survive a failed upgrade."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.src = os.path.join(self.tmp, "checkout")
+        shutil.copytree(ROOT, self.src, ignore=shutil.ignore_patterns(".git", "tests", "docs", "__pycache__"))
+        self.config = os.path.join(self.tmp, "config")
+        self.target = os.path.join(self.config, "omarchy", "plugins", "io.github.yinon-mitin.keybind")
+        os.makedirs(self.target)
+        open(os.path.join(self.target, "installed.txt"), "w").write("the working plugin")
+        self.fakes = os.path.join(self.tmp, "fakes")
+        os.makedirs(self.fakes)
+
+    def fake(self, name, script):
+        path = os.path.join(self.fakes, name)
+        open(path, "w").write("#!/bin/sh\n" + script)
+        os.chmod(path, 0o755)
+
+    def fake_mv(self, failing):
+        """A `mv -T src dst` that fails for the given source suffixes ("new", "previous") and is the real one otherwise."""
+        checks = " ".join('*/%s) exit 1;;' % f for f in failing)
+        self.fake("mv", 'case "$2" in %s esac\nexec %s "$@"\n' % (checks, shutil.which("mv")))
+
+    def install(self, validate_ok=True):
+        self.fake("omarchy", 'if [ "$1 $2" = "plugin validate" ]; then %s; fi\nexit 0\n' % ("exit 0" if validate_ok else "exit 1"))
+        self.fake("omarchy-shell", "exit 0\n")
+        env = dict(os.environ, HOME=self.tmp, XDG_CONFIG_HOME=self.config, XDG_STATE_HOME=os.path.join(self.tmp, "state"),
+                   PATH=self.fakes + ":" + os.environ["PATH"])
+        env.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        return subprocess.run(["bash", os.path.join(self.src, "install.sh")], capture_output=True, text=True, env=env)
+
+    def stages(self):
+        return [n for n in os.listdir(os.path.join(self.config, "omarchy")) if n.startswith(".keys-stage")]
+
+    def assert_installed_copy_kept(self):
+        self.assertEqual(open(os.path.join(self.target, "installed.txt")).read(), "the working plugin")
+        self.assertEqual(self.stages(), [], "no staging folder is left behind")
+
+    def test_a_good_upgrade_replaces_the_copy(self):
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.target, "manifest.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.target, "installed.txt")))
+        self.assertEqual(self.stages(), [])
+
+    def test_a_failed_validation_keeps_the_working_copy(self):
+        r = self.install(validate_ok=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assert_installed_copy_kept()
+
+    def test_a_failed_copy_keeps_the_working_copy(self):
+        shutil.rmtree(os.path.join(self.src, "i18n"))
+        r = self.install()
+        self.assertNotEqual(r.returncode, 0)
+        self.assert_installed_copy_kept()
+
+    def test_a_failed_swap_puts_the_old_copy_back(self):
+        self.fake_mv(["new"])
+        r = self.install()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("the installed copy was kept", r.stderr)
+        self.assert_installed_copy_kept()
+
+    def test_when_even_the_restore_fails_the_old_copy_is_kept_and_named(self):
+        self.fake_mv(["new", "previous"])
+        r = self.install()
+        self.assertNotEqual(r.returncode, 0)
+        left = self.stages()
+        self.assertEqual(len(left), 1, "the staging folder holding the old copy is not deleted")
+        kept = os.path.join(self.config, "omarchy", left[0], "previous")
+        self.assertEqual(open(os.path.join(kept, "installed.txt")).read(), "the working plugin")
+        self.assertIn(kept, r.stderr, "the message says where the old copy is")
+
+    def test_a_fresh_install_works_and_a_failed_one_leaves_nothing(self):
+        shutil.rmtree(self.target)
+        r = self.install(validate_ok=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(os.path.exists(self.target))
+        r = self.install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(os.path.exists(os.path.join(self.target, "manifest.json")))
 
 
 class Migration(Apply):

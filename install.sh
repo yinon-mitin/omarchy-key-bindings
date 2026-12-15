@@ -23,13 +23,38 @@ mkdir -p "$bin" "$config/omarchy/plugins"
 
 if [[ $here != "$target" ]]; then
   # Always a copy: the shell refuses QML that is a symlink out of its config folder.
-  rm -rf "${target:?}"
-  mkdir -p "$target"
-  cp -r "$here"/{manifest.json,README.md,LICENSE,bin,hooks,i18n} "$target"/
-  cp "$here"/*.qml "$here"/*.js "$target"/
-  [[ -f $here/preview.png ]] && cp "$here/preview.png" "$target"/
+  # Build and validate the new copy beside the plugins folder (the shell would
+  # load a half-built one from inside it), then swap it in. The installed copy is
+  # only touched once the replacement is known to be good, and it is put back if
+  # the swap itself fails.
+  stage=$(mktemp -d "$config/omarchy/.keys-stage.XXXXXX")
+  # The staging folder holds the previous copy during the swap, so it is only
+  # deleted once nothing in it is needed any more.
+  keep_stage=0
+  trap '[[ $keep_stage == 1 ]] || rm -rf "${stage:?}"' EXIT
+  mkdir "$stage/new"
+  cp -r "$here"/{manifest.json,README.md,LICENSE,bin,hooks,i18n} "$stage/new"/
+  cp "$here"/*.qml "$here"/*.js "$stage/new"/
+  [[ -f $here/preview.png ]] && cp "$here/preview.png" "$stage/new"/
+  omarchy plugin validate "$stage/new" >/dev/null
+  if [[ -e $target ]]; then
+    mv -T "$target" "$stage/previous"
+    if ! mv -T "$stage/new" "$target"; then
+      if mv -T "$stage/previous" "$target"; then
+        echo "Could not replace $target; the installed copy was kept" >&2
+      else
+        keep_stage=1
+        echo "Could not replace $target, and could not put the old copy back." >&2
+        echo "The old copy is kept at $stage/previous: move it to $target." >&2
+      fi
+      exit 1
+    fi
+  else
+    mv -T "$stage/new" "$target"
+  fi
+else
+  omarchy plugin validate "$target" >/dev/null
 fi
-omarchy plugin validate "$target" >/dev/null
 
 ln -sfn "$target/bin/omarchy-keys" "$bin/omarchy-keys"
 
