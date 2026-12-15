@@ -16,17 +16,27 @@ Files:
 
 Only the Python standard library is used (python is a hard dependency of omarchy).
 """
+import contextlib
+import errno
+import fcntl
+import functools
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 HOME = os.path.expanduser("~")
 CONFIG_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", HOME + "/.config"), "omarchy", "keys")
 HYPR_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", HOME + "/.config"), "hypr")
-STATE_DIR = os.path.join(os.environ.get("XDG_STATE_HOME", HOME + "/.local/state"), "omarchy-keys")
+STATE_HOME = os.environ.get("XDG_STATE_HOME", HOME + "/.local/state")
+# One lock for every plugin that edits bindings.lua, so two of them (or two runs of one) never interleave
+LOCK = os.environ.get("OMARCHY_KEYS_LOCK") or os.path.join(STATE_HOME, "omarchy-bindings-lua.lock")
+LOCK_WAIT = float(os.environ.get("OMARCHY_KEYS_LOCK_WAIT") or 20)
+STATE_DIR = os.path.join(STATE_HOME, "omarchy-keys")
 BINDS = os.environ.get("OMARCHY_KEYS_BINDS", os.path.join(CONFIG_DIR, "binds.json"))
 LUA = os.environ.get("OMARCHY_KEYS_LUA", os.path.join(HYPR_DIR, "yinon_keys.lua"))
 BINDINGS_LUA = os.environ.get("OMARCHY_KEYS_BINDINGS_LUA", os.path.join(HYPR_DIR, "bindings.lua"))
@@ -156,14 +166,85 @@ def read_doc(path=BINDS):
     return normalize_doc(raw)
 
 
+def read_file(path):
+    """The text of a file, or None when it does not exist."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def replace_file(path, text, follow=False):
+    """Write a file by renaming a finished temporary over it, so an interruption leaves the old
+    file or the new one, never half of one. The temporary is created exclusively under a name
+    nobody can predict, so a link planted beforehand cannot redirect the write. follow=True
+    writes through a symlink (the user's own bindings.lua) and keeps it a symlink; the mode is kept."""
+    real = os.path.realpath(path) if follow else path
+    directory = os.path.dirname(real) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".keys-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.path.exists(real):
+            shutil.copymode(real, tmp)
+        else:
+            umask = os.umask(0)
+            os.umask(umask)
+            os.chmod(tmp, 0o666 & ~umask)
+        os.replace(tmp, real)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+
 def write_atomic(path, text, keep_prev=True):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    if keep_prev and os.path.exists(path):
-        shutil.copyfile(path, path + ".prev")
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    """replace_file, first keeping the old contents next to it as <path>.prev."""
+    if keep_prev:
+        old = read_file(path)
+        if old is not None:
+            replace_file(path + ".prev", old)
+    replace_file(path, text)
+
+
+class Busy(Exception):
+    pass
+
+
+@contextlib.contextmanager
+def bindings_lock():
+    """Hold the exclusive lock on bindings.lua edits (flock: released when the process ends, never stale).
+    Every command that writes it holds this for its whole read-modify-write, rollback included."""
+    os.makedirs(os.path.dirname(LOCK), exist_ok=True)
+    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        deadline = time.monotonic() + LOCK_WAIT
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as e:
+                if e.errno not in (errno.EAGAIN, errno.EACCES) or time.monotonic() >= deadline:
+                    raise Busy("another keys command is changing bindings.lua; try again in a moment")
+                time.sleep(0.05)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def locked(fn):
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with bindings_lock():
+            return fn(*args, **kwargs)
+    return wrapper
 
 
 # ---- Lua ---------------------------------------------------------------------
@@ -333,28 +414,6 @@ def reload_and_check():
     return config_errors()
 
 
-def read_file(path):
-    """The text of a file, or None when it does not exist."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            return f.read()
-    except FileNotFoundError:
-        return None
-
-
-def replace_file(path, text):
-    """Write a file by renaming a finished temporary over it, so an interruption leaves the old
-    file or the new one, never half of one. A symlink is followed, and the mode is kept."""
-    real = os.path.realpath(path)
-    os.makedirs(os.path.dirname(real), exist_ok=True)
-    tmp = real + ".keys-tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        f.write(text)
-    if os.path.exists(real):
-        shutil.copymode(real, tmp)
-    os.replace(tmp, real)
-
-
 def ensure_require_line(path=BINDINGS_LUA):
     """Return the text that was appended ("" when the line was already there).
     bindings.lua is the user's file: only append."""
@@ -362,9 +421,9 @@ def ensure_require_line(path=BINDINGS_LUA):
     if re.search(r'^[^-\n]*require\(?\s*,?\s*"hypr\.yinon_keys"', text, re.M):
         return ""
     if os.path.exists(path):
-        shutil.copyfile(path, path + ".keys-bak")
+        replace_file(path + ".keys-bak", text)
     appended = ("" if text.endswith("\n") or not text else "\n") + "\n" + REQUIRE_LINE + "\n"
-    replace_file(path, text + appended)
+    replace_file(path, text + appended, follow=True)
     return appended
 
 
@@ -381,7 +440,7 @@ def undo_require_line(appended, created, path=BINDINGS_LUA):
     if created and not rest.strip():
         os.remove(path)
     else:
-        replace_file(path, rest)
+        replace_file(path, rest, follow=True)
     return None
 
 
@@ -447,6 +506,7 @@ def cmd_plugins(_args):
     return 0
 
 
+@locked
 def cmd_apply(args):
     as_json = "--json" in args
     reload = "--no-reload" not in args
@@ -559,13 +619,15 @@ def cmd_doctor(args):
         expected = to_lua(doc)
         current = open(LUA, encoding="utf-8").read() if os.path.exists(LUA) else None
         if current != expected and fix:
-            write_atomic(LUA, expected)
+            with bindings_lock():
+                write_atomic(LUA, expected)
             current = expected
             fixed.append("regenerated yinon_keys.lua")
         check("generated Lua is current", current == expected, "run `omarchy-keys apply`" if current != expected else "")
     present = os.path.exists(BINDINGS_LUA) and bool(re.search(r'require\(?\s*,?\s*"hypr\.yinon_keys"', open(BINDINGS_LUA, encoding="utf-8").read()))
     if not present and fix:
-        present = ensure_require_line() or True
+        with bindings_lock():
+            present = ensure_require_line() or True
         fixed.append("re-added the line to bindings.lua")
     if fixed and hypr_alive():
         reload_and_check()
@@ -784,11 +846,12 @@ def cmd_apps(_args):
     return 0
 
 
+@locked
 def cmd_uninstall(_args):
     if os.path.exists(BINDINGS_LUA):
         text = open(BINDINGS_LUA, encoding="utf-8").read()
         kept = [l for l in text.splitlines() if "hypr.yinon_keys" not in l]
-        write_atomic(BINDINGS_LUA, "\n".join(kept) + "\n")
+        replace_file(BINDINGS_LUA, "\n".join(kept) + "\n", follow=True)
     for p in (LUA, LUA + ".prev"):
         if os.path.exists(p):
             os.remove(p)
@@ -810,7 +873,15 @@ def main(argv):
     if len(argv) < 2 or argv[1] not in COMMANDS:
         print(__doc__.strip(), file=sys.stderr)
         return 2
-    return COMMANDS[argv[1]](argv[2:])
+    try:
+        return COMMANDS[argv[1]](argv[2:])
+    except Busy as e:
+        if "--json" in argv:
+            print(json.dumps({"ok": False, "errors": [str(e)], "warnings": []}, ensure_ascii=False))
+        else:
+            print("error: " + str(e), file=sys.stderr)
+            print("failed")
+        return 1
 
 
 if __name__ == "__main__":

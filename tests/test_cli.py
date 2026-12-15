@@ -1,5 +1,5 @@
 """Tests for bin/omarchy-keys: validation, the generated Lua, apply with rollback, doctor --fix."""
-import importlib.machinery, importlib.util, json, os, shutil, stat, subprocess, sys, tempfile, unittest
+import fcntl, importlib.machinery, importlib.util, json, os, shutil, stat, subprocess, sys, tempfile, unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(ROOT, "bin", "omarchy-keys")
@@ -375,6 +375,87 @@ class Apply(Base):
         r, _ = self.cli("apply", "--json", errors="Config error: bad")
         self.assertFalse(json.loads(r.stdout)["ok"])
         self.assertEqual(open(self.env["OMARCHY_KEYS_BINDS"]).read(), old)
+
+    def leftovers(self):
+        return sorted(n for n in os.listdir(self.hypr) + os.listdir(os.path.dirname(self.env["OMARCHY_KEYS_BINDS"]))
+                      if n.startswith(".") and n.endswith(".tmp"))
+
+    def plant(self, victim, *paths):
+        open(victim, "w").write("precious")
+        for path in paths:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            os.symlink(victim, path)
+
+    def test_a_link_planted_at_a_predictable_temp_or_backup_path_is_not_followed(self):
+        victim = os.path.join(self.tmp, "victim.txt")
+        lua, binds = self.env["OMARCHY_KEYS_LUA"], self.env["OMARCHY_KEYS_BINDS"]
+        self.plant(victim, self.bindings + ".keys-tmp", self.bindings + ".tmp", self.bindings + ".keys-bak", lua + ".tmp", binds + ".tmp")
+        r, _ = self.cli("apply", "--stdin", "--json", stdin=self.first_bind())
+        self.assertTrue(json.loads(r.stdout)["ok"], r.stdout)
+        os.remove(victim)
+        self.plant(victim, lua + ".prev", binds + ".prev")
+        r, _ = self.cli("apply", "--stdin", "--json", stdin=json.dumps({"binds": []}))
+        self.assertTrue(json.loads(r.stdout)["ok"], r.stdout)
+        self.assertEqual(open(victim).read(), "precious", "nothing was written through a planted link")
+        self.assertIn("hypr.yinon_keys", open(self.bindings).read())
+
+    def test_no_temporary_file_is_left_behind(self):
+        self.cli("apply", "--stdin", "--json", stdin=self.first_bind())
+        self.cli("apply", "--stdin", "--json", stdin=json.dumps({"binds": []}), errors="Config error: bad")
+        self.assertEqual(self.leftovers(), [])
+
+    def hold_lock(self):
+        path = os.path.join(self.tmp, "state", "omarchy-bindings-lua.lock")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        self.addCleanup(os.close, fd)
+        return fd
+
+    def test_apply_gives_up_cleanly_while_another_command_holds_the_lock(self):
+        fd = self.hold_lock()
+        self.env["OMARCHY_KEYS_LOCK_WAIT"] = "0.3"
+        before = open(self.bindings).read()
+        r, _ = self.cli("apply", "--stdin", "--json", stdin=self.first_bind())
+        out = json.loads(r.stdout)
+        self.assertFalse(out["ok"])
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue([e for e in out["errors"] if "another" in e], out)
+        self.assertEqual(open(self.bindings).read(), before)
+        self.assertFalse(os.path.exists(self.env["OMARCHY_KEYS_LUA"]))
+        self.assertFalse(os.path.exists(self.env["OMARCHY_KEYS_BINDS"]))
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        r, _ = self.cli("apply", "--stdin", "--json", stdin=self.first_bind())
+        self.assertTrue(json.loads(r.stdout)["ok"], r.stdout)
+
+    def test_uninstall_and_doctor_fix_also_wait_for_the_lock(self):
+        self.cli("apply", "--stdin", "--json", stdin=self.first_bind())
+        self.hold_lock()
+        self.env["OMARCHY_KEYS_LOCK_WAIT"] = "0.3"
+        before = open(self.bindings).read()
+        r, _ = self.cli("uninstall")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(open(self.bindings).read(), before)
+        open(self.bindings, "w").write("-- fresh file written by a migration\n")
+        r, _ = self.cli("doctor", "--fix", "--no-live", "--json")
+        self.assertNotIn("hypr.yinon_keys", open(self.bindings).read(), "the fix waited, gave up and wrote nothing")
+
+    def test_overlapping_applies_are_serialised(self):
+        original = open(self.bindings).read()
+        self.cli("apply", "--stdin", "--json", stdin=self.first_bind())   # leaves the fake hyprctl in place
+        open(self.bindings, "w").write(original)
+        os.remove(self.env["OMARCHY_KEYS_LUA"])
+        env = dict(os.environ, **self.env, PATH=os.path.join(self.tmp, "bin") + ":" + os.environ["PATH"], HYPRLAND_INSTANCE_SIGNATURE="test")
+        procs = [subprocess.Popen([sys.executable, SCRIPT, "apply", "--stdin", "--json"], env=env, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(8)]
+        for p in procs:   # feed every one first: a waiting process reads its input only once it holds the lock
+            p.stdin.write(self.first_bind())
+            p.stdin.close()
+        results = [(p.communicate(), p.returncode) for p in procs]
+        self.assertEqual([rc for _, rc in results], [0] * 8, results)
+        self.assertEqual(open(self.bindings).read().count("hypr.yinon_keys"), 1)
+        self.assertIn("o.bind('SUPER + X'", open(self.bindings).read())
+        self.assertEqual(self.leftovers(), [])
 
     def test_doctor_fix_restores_a_line_an_update_removed(self):
         self.cli("apply", "--stdin", "--json", stdin=json.dumps({"binds": []}))
