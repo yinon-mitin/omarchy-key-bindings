@@ -54,17 +54,35 @@ function basename(command) {
   return first.split("/").pop()
 }
 
+// The focus pattern for an app. No single field of a desktop entry is reliably the
+// window class: StartupWMClass is the X11 name (TelegramDesktop), while a Wayland
+// window is usually named after the desktop file (org.telegram.desktop). Any of
+// them counts, but only whole: omarchy-launch-or-focus also searches titles.
+function windowPattern(app) {
+  var names = [String(app.id || "").replace(/\.desktop$/, ""), app.wmClass || basename(app.exec)]
+  var seen = {}
+  var found = []
+  for (var i = 0; i < names.length; i++) {
+    var key = names[i].toLowerCase()
+    if (!key || seen[key]) continue
+    seen[key] = true
+    found.push(names[i].replace(/[.+*?^${}()|[\]\\]/g, "\\$&"))
+  }
+  if (!found.length) return ""
+  return "^" + (found.length > 1 ? "(" + found.join("|") + ")" : found[0]) + "$"
+}
+
 // A desktop entry -> an action. Terminal apps run in the default terminal.
 // `focus`: bring the window forward when the app is already open.
 function fromApp(app, focus) {
-  var pattern = app.wmClass || basename(app.exec)
   if (app.terminal) {
     var tui = { type: "tui", value: app.exec }
     if (focus) tui.focus = true
     return { action: tui, label: app.name, desktopId: app.id }
   }
   var action = { type: "launch", value: app.id }
-  if (focus && pattern) action.focus = pattern.replace(/[.+*?^${}()|[\]\\]/g, "\\$&")
+  var pattern = focus ? windowPattern(app) : ""
+  if (pattern) action.focus = pattern
   return { action: action, label: app.name, desktopId: app.id }
 }
 
